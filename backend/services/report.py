@@ -55,6 +55,30 @@ def get_emotion(text: str, compound: float) -> dict:
     return transformer_result
 
 
+CRISIS_KEYWORDS = {
+    "suicide",
+    "kill myself",
+    "end my life",
+    "want to die",
+    "hurt myself",
+    "self harm",
+    "end it all",
+}
+
+DISCLAIMER_TEXT = (
+    "MoodMentor provides non-clinical wellness reflection and emotional awareness tools. "
+    "It is not a medical, clinical, or diagnostic assessment instrument. "
+    "Predictions represent model confidence estimates and uncertain inferences, not clinical certainty."
+)
+
+CRISIS_MESSAGE = (
+    "If you or someone you know is going through a tough time or having thoughts of self-harm, "
+    "compassionate help is available right now. In the US & Canada, call or text 988 to speak with a trained "
+    "counselor (Suicide & Crisis Lifeline). In the UK, call 111 or 999. In Australia, call 13 11 14 (Lifeline). "
+    "Please connect with a medical professional or someone you trust. You are not alone."
+)
+
+
 def build_report(text: str) -> dict:
     """Generate a complete report for one text."""
 
@@ -85,6 +109,9 @@ def build_report(text: str) -> dict:
         f"Detected emotions: {emotion_text}."
     )
 
+    lower_text = cleaned_text.lower()
+    crisis_flag = any(kw in lower_text for kw in CRISIS_KEYWORDS)
+
     return {
         "original_text": cleaned_text,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -94,6 +121,8 @@ def build_report(text: str) -> dict:
         "emotion": emotion,
         "preprocessing": preprocessing,
         "summary": summary,
+        "disclaimer": DISCLAIMER_TEXT,
+        "crisis_escalation": CRISIS_MESSAGE if crisis_flag else None,
     }
 
 

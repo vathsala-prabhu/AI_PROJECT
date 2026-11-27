@@ -366,6 +366,89 @@ footer,
         grid-template-columns: 1fr;
     }
 }
+
+/* Celebratory Toast Popup */
+@keyframes toastSlideIn {
+    0% {
+        opacity: 0;
+        transform: translate(-50%, -30px) scale(0.92);
+    }
+    12% {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+    }
+    85% {
+        opacity: 1;
+        transform: translate(-50%, 0) scale(1);
+    }
+    100% {
+        opacity: 0;
+        transform: translate(-50%, -20px) scale(0.95);
+        visibility: hidden;
+    }
+}
+
+@keyframes mascotBounce {
+    0%, 100% {
+        transform: translateY(0) rotate(0deg);
+    }
+    25% {
+        transform: translateY(-5px) rotate(-5deg);
+    }
+    50% {
+        transform: translateY(0) rotate(0deg);
+    }
+    75% {
+        transform: translateY(-4px) rotate(5deg);
+    }
+}
+
+.celebration-toast-wrapper {
+    position: fixed;
+    top: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 999999;
+    pointer-events: none;
+    animation: toastSlideIn 3.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.celebration-toast-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: #FFFFFF;
+    border: 1.5px solid #C8D8FB;
+    border-radius: 20px;
+    padding: 12px 24px;
+    box-shadow: 0 12px 36px rgba(47, 88, 200, 0.18), 0 4px 12px rgba(0, 0, 0, 0.05);
+}
+
+.celebration-mascot {
+    width: 44px;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    animation: mascotBounce 1.2s infinite ease-in-out;
+}
+
+.celebration-toast-text {
+    display: flex;
+    flex-direction: column;
+}
+
+.celebration-toast-title {
+    font-weight: 700;
+    font-size: 1.05rem;
+    color: #1B2540;
+}
+
+.celebration-toast-sub {
+    font-size: 0.84rem;
+    color: #2E9E5B;
+    font-weight: 600;
+}
 </style>
 """
 
@@ -538,4 +621,43 @@ def score_bar(compound: float):
         '<span>+1 Positive</span>'
         '</div>',
         unsafe_allow_html=True
+    )
+
+
+def celebration_popup():
+    """Display small celebratory popup with smiling, animated mascot character."""
+    mascot_svg = '''
+    <svg width="42" height="42" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="21" cy="21" r="18" fill="url(#mascotGrad)" />
+        <ellipse cx="15" cy="18" rx="2" ry="3" fill="#1B2540" />
+        <ellipse cx="27" cy="18" rx="2" ry="3" fill="#1B2540" />
+        <circle cx="16" cy="17" r="0.8" fill="#FFFFFF" />
+        <circle cx="28" cy="17" r="0.8" fill="#FFFFFF" />
+        <circle cx="12" cy="23" r="2.5" fill="#FFAEC0" opacity="0.8" />
+        <circle cx="30" cy="23" r="2.5" fill="#FFAEC0" opacity="0.8" />
+        <path d="M16 23C17.5 26.5 24.5 26.5 26 23" stroke="#1B2540" stroke-width="2.2" stroke-linecap="round" />
+        <g transform="translate(27, 21) scale(0.65)">
+            <path d="M4 10V18C4 19.1 4.9 20 6 20H14C15.1 20 16 19.1 16 18V12C16 10.9 15.1 10 14 10H10V5C10 3.9 9.1 3 8 3C7.2 3 6.5 3.5 6.2 4.2L4 10Z" fill="#3B6FE0"/>
+        </g>
+        <defs>
+            <linearGradient id="mascotGrad" x1="5" y1="5" x2="37" y2="37" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#EBF2FF" />
+                <stop offset="1" stop-color="#CADEFE" />
+            </linearGradient>
+        </defs>
+    </svg>
+    '''
+    st.markdown(
+        f'''
+        <div class="celebration-toast-wrapper">
+            <div class="celebration-toast-card">
+                <div class="celebration-mascot">{mascot_svg}</div>
+                <div class="celebration-toast-text">
+                    <div class="celebration-toast-title">Recommendation accepted!</div>
+                    <div class="celebration-toast-sub">Great step for your wellness 👍</div>
+                </div>
+            </div>
+        </div>
+        ''',
+        unsafe_allow_html=True,
     )
