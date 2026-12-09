@@ -154,21 +154,60 @@ def save_csv_rows(
     return len(analysis_rows)
 
 
+def _parse_date_bound(date_str: str, end_of_day: bool = False) -> datetime | None:
+    """Parse ISO date/datetime strings safely for database filtering."""
+    if not date_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if end_of_day and len(date_str.strip()) <= 10:
+            dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return dt
+    except Exception:
+        return None
+
+
 def list_analyses(
     db: Session,
     user_id: int,
     limit: int = 50,
+    offset: int = 0,
+    search: str | None = None,
+    emotion: str | None = None,
+    sentiment: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> list[Analysis]:
-    """Retrieve the latest analyses for a user."""
+    """Retrieve saved analyses for a user with optional search, filter, and pagination."""
+
+    stmt = select(Analysis).where(Analysis.user_id == user_id)
+
+    if search and search.strip():
+        stmt = stmt.where(Analysis.input_text.ilike(f"%{search.strip()}%"))
+
+    if emotion and emotion.lower() not in ("all", ""):
+        stmt = stmt.where(Analysis.emotion.ilike(emotion.strip()))
+
+    if sentiment and sentiment.lower() not in ("all", ""):
+        stmt = stmt.where(Analysis.label.ilike(sentiment.strip()))
+
+    start_dt = _parse_date_bound(start_date, end_of_day=False) if start_date else None
+    if start_dt:
+        stmt = stmt.where(Analysis.created_at >= start_dt)
+
+    end_dt = _parse_date_bound(end_date, end_of_day=True) if end_date else None
+    if end_dt:
+        stmt = stmt.where(Analysis.created_at <= end_dt)
 
     stmt = (
-        select(Analysis)
-        .where(Analysis.user_id == user_id)
-        .order_by(
+        stmt.order_by(
             Analysis.created_at.desc(),
             Analysis.id.desc(),
         )
         .limit(limit)
+        .offset(offset)
     )
 
     return list(db.scalars(stmt))
@@ -356,14 +395,45 @@ def get_user_emotion_trends(db: Session, user_id: int, timeframe: str = "weekly"
     return results
 
 
-def get_user_journal_history_db(db: Session, user_id: int, limit: int = 50) -> list[dict]:
-    """Retrieve journal entries with associated analysis results."""
+def get_user_journal_history_db(
+    db: Session,
+    user_id: int,
+    limit: int = 50,
+    offset: int = 0,
+    search: str | None = None,
+    emotion: str | None = None,
+    sentiment: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> list[dict]:
+    """Retrieve journal entries with associated analysis results and optional filters."""
     stmt = (
         select(JournalEntry, Analysis)
         .outerjoin(Analysis, JournalEntry.report_id == Analysis.id)
         .where(JournalEntry.user_id == user_id)
-        .order_by(JournalEntry.created_at.desc(), JournalEntry.id.desc())
+    )
+
+    if search and search.strip():
+        stmt = stmt.where(JournalEntry.journal_text.ilike(f"%{search.strip()}%"))
+
+    if emotion and emotion.lower() not in ("all", ""):
+        stmt = stmt.where(Analysis.emotion.ilike(emotion.strip()))
+
+    if sentiment and sentiment.lower() not in ("all", ""):
+        stmt = stmt.where(Analysis.label.ilike(sentiment.strip()))
+
+    start_dt = _parse_date_bound(start_date, end_of_day=False) if start_date else None
+    if start_dt:
+        stmt = stmt.where(JournalEntry.created_at >= start_dt)
+
+    end_dt = _parse_date_bound(end_date, end_of_day=True) if end_date else None
+    if end_dt:
+        stmt = stmt.where(JournalEntry.created_at <= end_dt)
+
+    stmt = (
+        stmt.order_by(JournalEntry.created_at.desc(), JournalEntry.id.desc())
         .limit(limit)
+        .offset(offset)
     )
     rows = list(db.execute(stmt).all())
 
@@ -637,16 +707,12 @@ def get_admin_emotion_analytics(
 ) -> dict:
     """Comprehensive emotion analytics across analyses records with date range filters."""
     stmt = select(Analysis.created_at, Analysis.emotion, Analysis.compound)
-    if start_date:
-        try:
-            stmt = stmt.where(Analysis.created_at >= datetime.fromisoformat(start_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
-    if end_date:
-        try:
-            stmt = stmt.where(Analysis.created_at <= datetime.fromisoformat(end_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
+    start_dt = _parse_date_bound(start_date, end_of_day=False) if start_date else None
+    end_dt = _parse_date_bound(end_date, end_of_day=True) if end_date else None
+    if start_dt:
+        stmt = stmt.where(Analysis.created_at >= start_dt)
+    if end_dt:
+        stmt = stmt.where(Analysis.created_at <= end_dt)
 
     stmt = stmt.order_by(Analysis.created_at.asc())
     rows = list(db.execute(stmt).all())
@@ -730,50 +796,70 @@ def get_admin_recommendation_analytics(
     db: Session,
     start_date: str | None = None,
     end_date: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
 ) -> dict:
     """Detailed analytics on recommendation generation, acceptance, popular activities, and categories."""
-    base_stmt = select(Recommendation)
-    if start_date:
-        try:
-            base_stmt = base_stmt.where(Recommendation.created_at >= datetime.fromisoformat(start_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
-    if end_date:
-        try:
-            base_stmt = base_stmt.where(Recommendation.created_at <= datetime.fromisoformat(end_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
+    start_dt = _parse_date_bound(start_date, end_of_day=False) if start_date else None
+    end_dt = _parse_date_bound(end_date, end_of_day=True) if end_date else None
 
-    total_generated = db.scalar(select(func.count(Recommendation.id))) or 0
+    rec_stmt = select(Recommendation)
+    if start_dt:
+        rec_stmt = rec_stmt.where(Recommendation.created_at >= start_dt)
+    if end_dt:
+        rec_stmt = rec_stmt.where(Recommendation.created_at <= end_dt)
+    if search and search.strip():
+        rec_stmt = rec_stmt.where(Recommendation.recommendation_text.ilike(f"%{search.strip()}%"))
 
-    # Feedback responses count
-    fb_stmt = select(UserFeedback.feedback_status, func.count(UserFeedback.id)).group_by(UserFeedback.feedback_status)
-    fb_rows = dict(db.execute(fb_stmt).all())
-    accepted = fb_rows.get("accepted", 0)
-    rejected = fb_rows.get("rejected", 0)
+    filtered_recs = list(db.scalars(rec_stmt))
+    rec_ids = [r.id for r in filtered_recs]
+
+    # Feedback responses count (optionally filtered by dates/rec_ids/status)
+    fb_stmt = select(UserFeedback)
+    if start_dt:
+        fb_stmt = fb_stmt.where(UserFeedback.created_at >= start_dt)
+    if end_dt:
+        fb_stmt = fb_stmt.where(UserFeedback.created_at <= end_dt)
+    if search and search.strip():
+        fb_stmt = fb_stmt.where(UserFeedback.recommendation_id.in_(rec_ids)) if rec_ids else fb_stmt.where(UserFeedback.id == -1)
+
+    fb_rows = list(db.scalars(fb_stmt))
+    accepted = sum(1 for f in fb_rows if f.feedback_status == "accepted")
+    rejected = sum(1 for f in fb_rows if f.feedback_status == "rejected")
+    if status and status.lower() in ("accepted", "rejected"):
+        norm = status.lower()
+        accepted = accepted if norm == "accepted" else 0
+        rejected = rejected if norm == "rejected" else 0
+
+    total_generated = len(filtered_recs)
     total_feedback = accepted + rejected
     acceptance_rate = round((accepted / total_feedback * 100.0), 2) if total_feedback > 0 else 0.0
     rejection_rate = round((rejected / total_feedback * 100.0), 2) if total_feedback > 0 else 0.0
 
     # Top recommended activities
-    top_activities_rows = db.execute(
-        select(Recommendation.recommendation_text, func.count(Recommendation.id))
-        .group_by(Recommendation.recommendation_text)
-        .order_by(desc(func.count(Recommendation.id)))
-        .limit(10)
-    ).all()
+    top_act_map: dict[str, int] = {}
+    for r in filtered_recs:
+        top_act_map[r.recommendation_text] = top_act_map.get(r.recommendation_text, 0) + 1
     top_activities = [
         {"activity": text, "count": count}
-        for text, count in top_activities_rows
+        for text, count in sorted(top_act_map.items(), key=lambda x: x[1], reverse=True)[:10]
     ]
 
     # Most accepted categories (associated emotion of accepted recommendations)
-    accepted_categories_rows = db.execute(
+    cat_stmt = (
         select(Recommendation.associated_emotion, func.count(UserFeedback.id))
         .join(UserFeedback, UserFeedback.recommendation_id == Recommendation.id)
         .where(UserFeedback.feedback_status == "accepted")
-        .group_by(Recommendation.associated_emotion)
-        .order_by(desc(func.count(UserFeedback.id)))
+    )
+    if start_dt:
+        cat_stmt = cat_stmt.where(UserFeedback.created_at >= start_dt)
+    if end_dt:
+        cat_stmt = cat_stmt.where(UserFeedback.created_at <= end_dt)
+    if search and search.strip():
+        cat_stmt = cat_stmt.where(Recommendation.recommendation_text.ilike(f"%{search.strip()}%"))
+
+    accepted_categories_rows = db.execute(
+        cat_stmt.group_by(Recommendation.associated_emotion).order_by(desc(func.count(UserFeedback.id)))
     ).all()
     accepted_categories = [
         {"category": emotion, "accepted_count": count}
@@ -781,13 +867,10 @@ def get_admin_recommendation_analytics(
     ]
 
     # Usage trends over time (recommendations generated by date)
-    trend_rows = db.execute(
-        select(Recommendation.created_at).order_by(Recommendation.created_at.asc())
-    ).scalars().all()
     trends_map = {}
-    for dt in trend_rows:
-        if dt:
-            d_key = dt.strftime("%Y-%m-%d")
+    for r in filtered_recs:
+        if r.created_at:
+            d_key = r.created_at.strftime("%Y-%m-%d")
             trends_map[d_key] = trends_map.get(d_key, 0) + 1
 
     usage_trends = [{"date": k, "generated": v} for k, v in sorted(trends_map.items())]
@@ -809,21 +892,20 @@ def get_admin_feedback_analytics(
     db: Session,
     start_date: str | None = None,
     end_date: str | None = None,
+    rejection_reason: str | None = None,
 ) -> dict:
     """Feedback analytics: rejection reasons counts, distributions, trends over time."""
     from backend.services.feedback import REJECTION_REASONS
 
     fb_stmt = select(UserFeedback)
-    if start_date:
-        try:
-            fb_stmt = fb_stmt.where(UserFeedback.created_at >= datetime.fromisoformat(start_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
-    if end_date:
-        try:
-            fb_stmt = fb_stmt.where(UserFeedback.created_at <= datetime.fromisoformat(end_date.replace("Z", "+00:00")))
-        except Exception:
-            pass
+    start_dt = _parse_date_bound(start_date, end_of_day=False) if start_date else None
+    end_dt = _parse_date_bound(end_date, end_of_day=True) if end_date else None
+    if start_dt:
+        fb_stmt = fb_stmt.where(UserFeedback.created_at >= start_dt)
+    if end_dt:
+        fb_stmt = fb_stmt.where(UserFeedback.created_at <= end_dt)
+    if rejection_reason and rejection_reason not in ("All", ""):
+        fb_stmt = fb_stmt.where(UserFeedback.rejection_reason == rejection_reason)
 
     feedbacks = list(db.scalars(fb_stmt))
 

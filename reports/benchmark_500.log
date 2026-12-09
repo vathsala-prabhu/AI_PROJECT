@@ -1,0 +1,22 @@
+======================================================================
+MoodMentor 500-Entry Performance Benchmark Log
+======================================================================
+Timestamp                     : 2026-12-09T12:02:58.567762+00:00
+OS / Hardware                 : Windows 11 (AMD64) | CPUs: 12
+Python / PyTorch              : Python 3.13.0 | PyTorch 2.15.0+cpu
+Inference Device              : cpu
+Model Directory               : C:\MoodMentor\backend\models\moodmentor_emotion
+Dataset File                  : C:\MoodMentor\benchmarks\sample_500_entries.csv (500 entries)
+----------------------------------------------------------------------
+Model Cold-Start Load Time    : 5.721 s (included in total below)
+500-Entry Processing Time     : 20.571 s
+Total Time (incl. model load) : 26.293 s
+Average Time per Entry        : 41.14 ms
+P95 Time per Entry            : 45.81 ms
+Throughput                    : 24.31 entries/sec
+Failed Entries                : 0
+Target (< 120.0 s) Achieved   : YES
+----------------------------------------------------------------------
+Emotion Counts                : {'Joy': 100, 'Sadness': 100, 'Love': 100, 'Anger': 50, 'Fear': 100, 'Surprise': 50}
+Sentiment Counts              : {'Positive': 250, 'Negative': 250}
+======================================================================

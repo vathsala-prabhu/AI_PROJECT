@@ -1,6 +1,7 @@
 """FastAPI app: exposes the MoodMentor sentiment, emotion, and recommendation pipeline over HTTP."""
 import time
 from fastapi import (
+    Body,
     Depends,
     FastAPI,
     File,
@@ -8,6 +9,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
     status,
 )
@@ -71,6 +73,11 @@ from backend.services.metrics import metrics_collector
 from backend.services.recommendation import (
     get_recommendations,
     get_user_recommendations,
+)
+from backend.services.pdf_export import (
+    generate_admin_summary_pdf,
+    generate_analysis_pdf,
+    generate_user_history_pdf,
 )
 from backend.services.report import build_csv_report, build_report
 from backend.services.validation import ValidationError
@@ -375,11 +382,27 @@ def recommend_endpoint(request: RecommendRequest):
 @app.get("/my/recommendations")
 def my_recommendations(
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    status: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Retrieve the logged-in user's previously generated recommendations."""
-    return get_user_recommendations(db, current_user.id, limit=limit)
+    """Retrieve the logged-in user's previously generated recommendations with optional filters."""
+    return get_user_recommendations(
+        db,
+        current_user.id,
+        limit=limit,
+        offset=offset,
+        search=search,
+        emotion=emotion,
+        status=status,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
 
 # ---------- History APIs ----------
@@ -388,10 +411,27 @@ def my_recommendations(
 @app.get("/history")
 def history(
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    sentiment: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return the logged-in user's saved analyses, newest first."""
+    """Return the logged-in user's saved analyses, newest first, with optional search & filters."""
+    rows = list_analyses(
+        db,
+        current_user.id,
+        limit=limit,
+        offset=offset,
+        search=search,
+        emotion=emotion,
+        sentiment=sentiment,
+        start_date=start_date,
+        end_date=end_date,
+    )
     return [
         {
             "id": row.id,
@@ -406,7 +446,7 @@ def history(
             "neutral": row.neutral,
             "created_at": row.created_at.isoformat(),
         }
-        for row in list_analyses(db, current_user.id, limit=limit)
+        for row in rows
     ]
 
 
@@ -491,21 +531,153 @@ def user_dashboard_trends(
 @app.get("/my/dashboard/journal-history")
 def user_dashboard_journal_history(
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    sentiment: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """User Dashboard Section D: Journal entries and analysis results."""
-    return get_user_journal_history_db(db, current_user.id, limit=limit)
+    """User Dashboard Section D: Journal entries and analysis results with filters."""
+    return get_user_journal_history_db(
+        db,
+        current_user.id,
+        limit=limit,
+        offset=offset,
+        search=search,
+        emotion=emotion,
+        sentiment=sentiment,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
 
 @app.get("/my/dashboard/recommendations")
 def user_dashboard_recommendations(
     limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    status: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """User Dashboard Section E: Recommendation history."""
-    return get_user_recommendations(db, current_user.id, limit=limit)
+    """User Dashboard Section E: Recommendation history with filters."""
+    return get_user_recommendations(
+        db,
+        current_user.id,
+        limit=limit,
+        offset=offset,
+        search=search,
+        emotion=emotion,
+        status=status,
+        start_date=start_date,
+        end_date=end_date,
+    )
+
+
+@app.post("/my/export/report-pdf")
+def export_single_report_pdf(
+    report: dict = Body(...),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate downloadable PDF report for a single text analysis result."""
+    pdf_bytes = generate_analysis_pdf(report, username=current_user.username)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="moodmentor_analysis_report.pdf"'},
+    )
+
+
+@app.get("/my/export/history-pdf")
+def export_user_history_pdf(
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    sentiment: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Generate downloadable PDF summary report for the authenticated user's history."""
+    entries = get_user_journal_history_db(
+        db,
+        current_user.id,
+        limit=100,
+        search=search,
+        emotion=emotion,
+        sentiment=sentiment,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    summary = get_user_emotion_summary(db, current_user.id)
+    recs = get_user_recommendations(db, current_user.id, limit=30)
+    date_label = f"{start_date or 'Start'} to {end_date or 'Present'}" if (start_date or end_date) else "All Available History"
+    pdf_bytes = generate_user_history_pdf(
+        username=current_user.username,
+        entries=entries,
+        emotion_summary=summary,
+        recommendations=recs,
+        date_range=date_label,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="moodmentor_personal_report.pdf"'},
+    )
+
+
+@app.get("/my/export/history-csv")
+def export_user_history_csv(
+    search: str | None = Query(None),
+    emotion: str | None = Query(None),
+    sentiment: str | None = Query(None),
+    start_date: str | None = Query(None),
+    end_date: str | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Export the authenticated user's own filtered analysis history as CSV."""
+    import csv
+    import io
+
+    entries = get_user_journal_history_db(
+        db,
+        current_user.id,
+        limit=500,
+        search=search,
+        emotion=emotion,
+        sentiment=sentiment,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["journal_id", "report_id", "created_at", "source", "emotion", "sentiment", "compound", "positive", "neutral", "negative", "text"])
+    for row in entries:
+        writer.writerow([
+            row.get("journal_id"),
+            row.get("report_id"),
+            row.get("created_at"),
+            row.get("source"),
+            row.get("emotion"),
+            row.get("label"),
+            row.get("compound"),
+            row.get("positive"),
+            row.get("neutral"),
+            row.get("negative"),
+            row.get("text"),
+        ])
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="moodmentor_analysis_history.csv"'},
+    )
 
 
 @app.get("/my/dashboard/feedback-summary")
@@ -664,6 +836,8 @@ def admin_emotion_analytics(
 def admin_recommendation_analytics_endpoint(
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
+    status: str | None = Query(None),
+    search: str | None = Query(None),
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -672,6 +846,8 @@ def admin_recommendation_analytics_endpoint(
         db=db,
         start_date=start_date,
         end_date=end_date,
+        status=status,
+        search=search,
     )
 
 
@@ -679,6 +855,7 @@ def admin_recommendation_analytics_endpoint(
 def admin_feedback_analytics_endpoint(
     start_date: str | None = Query(None),
     end_date: str | None = Query(None),
+    rejection_reason: str | None = Query(None),
     admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -687,6 +864,7 @@ def admin_feedback_analytics_endpoint(
         db=db,
         start_date=start_date,
         end_date=end_date,
+        rejection_reason=rejection_reason,
     )
 
 
@@ -721,3 +899,19 @@ def admin_system_reports(
 ):
     """Admin Dashboard: Aggregated system reports."""
     return get_admin_system_report(db)
+
+
+@app.get("/admin/export/report-pdf")
+def admin_export_report_pdf(
+    admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin Dashboard: Downloadable aggregated platform summary PDF (no private user text)."""
+    report_data = get_admin_system_report(db)
+    perf_data = metrics_collector.get_summary()
+    pdf_bytes = generate_admin_summary_pdf(report_data, perf_data=perf_data)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="moodmentor_platform_report.pdf"'},
+    )

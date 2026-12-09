@@ -1,9 +1,11 @@
 """MoodMentor Streamlit UI. Talks to the FastAPI backend. Supports User and Admin Dashboards."""
 
 from datetime import datetime
+import io
 import json
 import os
 import time
+from urllib.parse import quote
 
 import pandas as pd
 import requests
@@ -181,9 +183,21 @@ def api_analyze_file(uploaded, column):
     )
 
 
-def api_history():
+def api_history(limit=50, offset=0, search=None, emotion=None, sentiment=None, start_date=None, end_date=None):
+    params = {"limit": limit, "offset": offset}
+    if search:
+        params["search"] = search
+    if emotion and emotion != "All":
+        params["emotion"] = emotion
+    if sentiment and sentiment != "All":
+        params["sentiment"] = sentiment
+    if start_date:
+        params["start_date"] = start_date
+    if end_date:
+        params["end_date"] = end_date
     return requests.get(
         f"{API_URL}/my/history",
+        params=params,
         headers=auth_headers(),
         timeout=TIMEOUT,
     )
@@ -270,17 +284,70 @@ def api_user_trends(timeframe="weekly"):
     )
 
 
-def api_user_journal_history(limit=50):
+def api_user_journal_history(limit=50, offset=0, search=None, emotion=None, sentiment=None, start_date=None, end_date=None):
+    params = {"limit": limit, "offset": offset}
+    if search:
+        params["search"] = search
+    if emotion and emotion != "All":
+        params["emotion"] = emotion
+    if sentiment and sentiment != "All":
+        params["sentiment"] = sentiment
+    if start_date:
+        params["start_date"] = start_date
+    if end_date:
+        params["end_date"] = end_date
     return requests.get(
-        f"{API_URL}/my/dashboard/journal-history?limit={limit}",
+        f"{API_URL}/my/dashboard/journal-history",
+        params=params,
         headers=auth_headers(),
         timeout=TIMEOUT,
     )
 
 
-def api_user_recommendations(limit=50):
+def api_user_recommendations(limit=50, offset=0, search=None, emotion=None, status=None, start_date=None, end_date=None):
+    params = {"limit": limit, "offset": offset}
+    if search:
+        params["search"] = search
+    if emotion and emotion != "All":
+        params["emotion"] = emotion
+    if status and status != "All":
+        params["status"] = status.lower()
+    if start_date:
+        params["start_date"] = start_date
+    if end_date:
+        params["end_date"] = end_date
     return requests.get(
-        f"{API_URL}/my/dashboard/recommendations?limit={limit}",
+        f"{API_URL}/my/dashboard/recommendations",
+        params=params,
+        headers=auth_headers(),
+        timeout=TIMEOUT,
+    )
+
+
+def api_export_report_pdf(report):
+    return requests.post(
+        f"{API_URL}/my/export/report-pdf",
+        json=report,
+        headers=auth_headers(),
+        timeout=TIMEOUT,
+    )
+
+
+def api_export_history_pdf(search=None, emotion=None, sentiment=None, start_date=None, end_date=None):
+    params = {}
+    if search:
+        params["search"] = search
+    if emotion and emotion != "All":
+        params["emotion"] = emotion
+    if sentiment and sentiment != "All":
+        params["sentiment"] = sentiment
+    if start_date:
+        params["start_date"] = start_date
+    if end_date:
+        params["end_date"] = end_date
+    return requests.get(
+        f"{API_URL}/my/export/history-pdf",
+        params=params,
         headers=auth_headers(),
         timeout=TIMEOUT,
     )
@@ -397,33 +464,43 @@ def api_admin_emotion_analytics(start_date=None, end_date=None, timeframe="weekl
     )
 
 
-def api_admin_recommendation_analytics_data(start_date=None, end_date=None):
-    url = f"{API_URL}/admin/analytics/recommendations"
-    params = []
+def api_admin_recommendation_analytics_data(start_date=None, end_date=None, status=None, search=None):
+    params = {}
     if start_date:
-        params.append(f"start_date={start_date}")
+        params["start_date"] = start_date
     if end_date:
-        params.append(f"end_date={end_date}")
-    if params:
-        url += "?" + "&".join(params)
+        params["end_date"] = end_date
+    if status and status != "All":
+        params["status"] = status.lower()
+    if search:
+        params["search"] = search
     return requests.get(
-        url,
+        f"{API_URL}/admin/analytics/recommendations",
+        params=params,
         headers=auth_headers(),
         timeout=TIMEOUT,
     )
 
 
-def api_admin_feedback_analytics_data(start_date=None, end_date=None):
-    url = f"{API_URL}/admin/analytics/feedback"
-    params = []
+def api_admin_feedback_analytics_data(start_date=None, end_date=None, rejection_reason=None):
+    params = {}
     if start_date:
-        params.append(f"start_date={start_date}")
+        params["start_date"] = start_date
     if end_date:
-        params.append(f"end_date={end_date}")
-    if params:
-        url += "?" + "&".join(params)
+        params["end_date"] = end_date
+    if rejection_reason and rejection_reason != "All":
+        params["rejection_reason"] = rejection_reason
     return requests.get(
-        url,
+        f"{API_URL}/admin/analytics/feedback",
+        params=params,
+        headers=auth_headers(),
+        timeout=TIMEOUT,
+    )
+
+
+def api_admin_export_report_pdf():
+    return requests.get(
+        f"{API_URL}/admin/export/report-pdf",
         headers=auth_headers(),
         timeout=TIMEOUT,
     )
@@ -497,6 +574,17 @@ def call_api(func, *args, **kwargs):
         st.rerun()
 
     st.error(detail)
+    return None
+
+
+def call_api_bytes(func, *args, **kwargs) -> bytes | None:
+    """Call backend endpoint returning binary data (e.g., PDF export)."""
+    try:
+        response = func(*args, **kwargs)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+        return None
+    if response.status_code in (200, 201):
+        return response.content
     return None
 
 
@@ -813,12 +901,25 @@ def show_text_report(report):
         st.markdown("**Lemmas**")
         st.write(pre["lemmas"])
 
-    st.download_button(
-        "Download report (JSON)",
-        data=json.dumps(report, indent=2),
-        file_name="moodmentor_report.json",
-        mime="application/json",
-    )
+    dl_c1, dl_c2 = st.columns(2)
+    with dl_c1:
+        st.download_button(
+            "📥 Download Report (JSON)",
+            data=json.dumps(report, indent=2),
+            file_name="moodmentor_report.json",
+            mime="application/json",
+            use_container_width=True,
+        )
+    with dl_c2:
+        pdf_bytes = call_api_bytes(api_export_report_pdf, report) if is_logged_in() else None
+        if pdf_bytes:
+            st.download_button(
+                "📄 Download Report (PDF)",
+                data=pdf_bytes,
+                file_name="moodmentor_analysis_report.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
 
 
 def show_csv_report(data):
@@ -1170,12 +1271,33 @@ def page_user_dashboard():
 
     # --- Journal History ---
     st.subheader("Journal History")
-    st.caption("Access and inspect your recent journal entries and their emotional assessments.")
+    st.caption("Search, filter, inspect, and export your recent journal entries and emotional assessments.")
 
-    journal_entries = call_api(api_user_journal_history, limit=20)
+    jf1, jf2, jf3, jf4, jf5 = st.columns([2, 1, 1, 1, 1])
+    dash_j_search = jf1.text_input("🔍 Search journal text", "", placeholder="Search keywords...", key="dash_j_search")
+    dash_j_emo = jf2.selectbox("Emotion", ["All", "Joy", "Sadness", "Love", "Anger", "Fear", "Surprise"], key="dash_j_emo")
+    dash_j_sent = jf3.selectbox("Sentiment", ["All", "Positive", "Neutral", "Negative"], key="dash_j_sent")
+    dash_j_start = jf4.date_input("From", value=None, key="dash_j_start")
+    dash_j_end = jf5.date_input("To", value=None, key="dash_j_end")
+
+    dash_j_page_key = "dash_j_page"
+    if dash_j_page_key not in st.session_state:
+        st.session_state[dash_j_page_key] = 0
+    j_page_size = 10
+    j_offset = st.session_state[dash_j_page_key] * j_page_size
+
+    journal_entries = call_api(
+        api_user_journal_history,
+        limit=j_page_size,
+        offset=j_offset,
+        search=dash_j_search.strip() or None,
+        emotion=dash_j_emo,
+        sentiment=dash_j_sent,
+        start_date=dash_j_start.isoformat() if dash_j_start else None,
+        end_date=dash_j_end.isoformat() if dash_j_end else None,
+    )
     if journal_entries:
         j_df = pd.DataFrame(journal_entries)
-        # Select and format display columns
         display_df = j_df[["created_at", "source", "text", "emotion", "label", "compound"]].copy()
         display_df.rename(columns={
             "created_at": "Date",
@@ -1186,8 +1308,22 @@ def page_user_dashboard():
             "compound": "Compound",
         }, inplace=True)
         st.dataframe(display_df, hide_index=True, use_container_width=True)
+
+        # Pagination controls
+        jp1, jp2, jp3 = st.columns([1, 2, 1])
+        if jp1.button("⬅️ Previous", key="dash_j_prev", disabled=st.session_state[dash_j_page_key] == 0):
+            st.session_state[dash_j_page_key] -= 1
+            st.rerun()
+        jp2.caption(f"Page {st.session_state[dash_j_page_key] + 1} · Showing {len(journal_entries)} entries")
+        if jp3.button("Next ➡️", key="dash_j_next", disabled=len(journal_entries) < j_page_size):
+            st.session_state[dash_j_page_key] += 1
+            st.rerun()
     else:
-        st.info("No journal history entries found.")
+        st.info("No journal history entries found for the selected filters.")
+        if st.session_state[dash_j_page_key] > 0:
+            if st.button("Back to Page 1", key="dash_j_reset"):
+                st.session_state[dash_j_page_key] = 0
+                st.rerun()
 
     st.divider()
 
@@ -1197,8 +1333,19 @@ def page_user_dashboard():
 
     with rec_col:
         st.markdown("#### 💡 Recommendation History")
-        st.caption("Previously generated wellness recommendations with interactive feedback.")
-        recs = call_api(api_user_recommendations, limit=10)
+        st.caption("Previously generated wellness recommendations with filters and interactive feedback.")
+        rf1, rf2, rf3 = st.columns([2, 1, 1])
+        dash_r_search = rf1.text_input("🔍 Search activity", "", placeholder="Keyword...", key="dash_r_search")
+        dash_r_emo = rf2.selectbox("Emotion", ["All", "Joy", "Sadness", "Love", "Anger", "Fear", "Surprise"], key="dash_r_emo")
+        dash_r_status = rf3.selectbox("Status", ["All", "Accepted", "Rejected", "Pending"], key="dash_r_status")
+
+        recs = call_api(
+            api_user_recommendations,
+            limit=10,
+            search=dash_r_search.strip() or None,
+            emotion=dash_r_emo,
+            status=dash_r_status,
+        )
 
         if recs:
             for rec in recs:
@@ -1215,7 +1362,7 @@ def page_user_dashboard():
                     created_date=rec.get("created_at"),
                 )
         else:
-            st.info("No recommendations generated yet. Analyze a journal entry to get tailored recommendations!")
+            st.info("No recommendations found matching these filters. Analyze a journal entry to get tailored recommendations!")
 
     with fb_col:
         st.markdown("#### 📊 Feedback Summary")
@@ -1260,6 +1407,87 @@ def page_user_dashboard():
             else:
                 st.info("No feedback recorded yet.")
 
+    st.divider()
+
+    # --- Export Personal Reports (CSV & PDF) ---
+    st.subheader("Export Your Personal Reports")
+    st.caption("Download only your own personal mood records in CSV or formatted PDF.")
+    exp_c1, exp_c2, exp_c3, exp_c4 = st.columns(4)
+
+    all_my_history = call_api(
+        api_user_journal_history,
+        limit=200,
+        search=dash_j_search.strip() or None,
+        emotion=dash_j_emo,
+        sentiment=dash_j_sent,
+        start_date=dash_j_start.isoformat() if dash_j_start else None,
+        end_date=dash_j_end.isoformat() if dash_j_end else None,
+    ) or []
+    all_my_recs = call_api(api_user_recommendations, limit=200) or []
+
+    with exp_c1:
+        if all_my_history:
+            csv_hist = pd.DataFrame(all_my_history).to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "📥 Analysis History (CSV)",
+                data=csv_hist,
+                file_name="moodmentor_analysis_history.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        else:
+            st.caption("No history to export.")
+
+    with exp_c2:
+        if distribution_data and distribution_data.get("distribution"):
+            emo_rows = [
+                {"emotion": k, "count": v["count"], "percentage": v["percentage"]}
+                for k, v in distribution_data["distribution"].items()
+            ]
+            csv_emo = pd.DataFrame(emo_rows).to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "📥 Emotion Results (CSV)",
+                data=csv_emo,
+                file_name="moodmentor_emotion_results.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        else:
+            st.caption("No emotion stats.")
+
+    with exp_c3:
+        if all_my_recs:
+            csv_recs = pd.DataFrame(all_my_recs).to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "📥 Recommendations & Feedback (CSV)",
+                data=csv_recs,
+                file_name="moodmentor_recommendations_feedback.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        else:
+            st.caption("No recommendations.")
+
+    with exp_c4:
+        personal_pdf = call_api_bytes(
+            api_export_history_pdf,
+            search=dash_j_search.strip() or None,
+            emotion=dash_j_emo,
+            sentiment=dash_j_sent,
+            start_date=dash_j_start.isoformat() if dash_j_start else None,
+            end_date=dash_j_end.isoformat() if dash_j_end else None,
+        )
+        if personal_pdf:
+            st.download_button(
+                "📄 Personal Report (PDF)",
+                data=personal_pdf,
+                file_name="moodmentor_personal_report.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+        else:
+            st.caption("PDF export unavailable.")
+
 
 # ====================================================================
 # -------------------- ADMIN DASHBOARD (10 PAGES) --------------------
@@ -1276,8 +1504,16 @@ def page_admin_overview():
         "Real-time key performance indicators, user activity, and emotion distributions.",
     )
 
+    _, win_col = st.columns([3, 1])
+    active_window = win_col.selectbox(
+        "Active user window (days)",
+        [7, 30, 90, 365],
+        index=1,
+        key="admin_active_days",
+    )
+
     # Fetch live data
-    user_stats = call_api(api_admin_user_stats, active_days=30)
+    user_stats = call_api(api_admin_user_stats, active_days=active_window)
     analysis_stats = call_api(api_admin_analysis_stats)
     rec_analytics = call_api(api_admin_recommendation_analytics)
     trends = call_api(api_admin_overview_trends)
@@ -1291,7 +1527,7 @@ def page_admin_overview():
     tot_analyses = analysis_stats.get("total_analyses", 0) if analysis_stats else 0
 
     c1.metric("Total Registered Users", tot_users)
-    c2.metric("Active Users (30d)", act_users, help="Logged in or active within last 30 days")
+    c2.metric(f"Active Users ({active_window}d)", act_users, help=f"Logged in or active within last {active_window} days")
     c3.metric("Inactive Users", inact_users)
     c4.metric("Total Text Analyses", tot_analyses)
 
@@ -1385,17 +1621,23 @@ def page_admin_users():
     date_str = reg_date.isoformat() if reg_date else None
     search_arg = search_query.strip() if search_query.strip() else None
 
+    if "admin_users_page" not in st.session_state:
+        st.session_state["admin_users_page"] = 0
+    u_page_size = 25
+    u_offset = st.session_state["admin_users_page"] * u_page_size
+
     users_list = call_api(
         api_admin_users,
         search=search_arg,
         status=status_filter,
         start_date=date_str,
-        limit=100,
+        limit=u_page_size,
+        offset=u_offset,
     )
 
     if users_list:
         u_df = pd.DataFrame(users_list)
-        st.markdown(f"**Showing {len(users_list)} registered user account(s):**")
+        st.markdown(f"**Showing {len(users_list)} registered user account(s) (Page {st.session_state['admin_users_page'] + 1}):**")
         display_df = u_df[["id", "username", "email", "role", "account_status", "created_at", "last_login_at"]].copy()
         display_df.rename(columns={
             "id": "User ID",
@@ -1407,6 +1649,14 @@ def page_admin_users():
             "last_login_at": "Last Login",
         }, inplace=True)
         st.dataframe(display_df, hide_index=True, use_container_width=True)
+
+        up1, up2, up3 = st.columns([1, 2, 1])
+        if up1.button("⬅️ Previous", key="adm_u_prev", disabled=st.session_state["admin_users_page"] == 0):
+            st.session_state["admin_users_page"] -= 1
+            st.rerun()
+        if up3.button("Next ➡️", key="adm_u_next", disabled=len(users_list) < u_page_size):
+            st.session_state["admin_users_page"] += 1
+            st.rerun()
 
         st.divider()
 
@@ -1556,14 +1806,22 @@ def page_admin_recommendation_analytics():
         "Track generation volume, user adoption, popular activities, and category effectiveness.",
     )
 
-    fc1, fc2 = st.columns(2)
-    start_d = fc1.date_input("From Date", value=None, key="rec_start")
-    end_d = fc2.date_input("To Date", value=None, key="rec_end")
+    fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
+    rec_search = fc1.text_input("🔍 Search activity", "", placeholder="Keyword...", key="adm_rec_search")
+    rec_status = fc2.selectbox("Feedback Status", ["All", "Accepted", "Rejected"], key="adm_rec_status")
+    start_d = fc3.date_input("From Date", value=None, key="rec_start")
+    end_d = fc4.date_input("To Date", value=None, key="rec_end")
 
     start_iso = start_d.isoformat() if start_d else None
     end_iso = end_d.isoformat() if end_d else None
 
-    data = call_api(api_admin_recommendation_analytics_data, start_date=start_iso, end_date=end_iso)
+    data = call_api(
+        api_admin_recommendation_analytics_data,
+        start_date=start_iso,
+        end_date=end_iso,
+        status=rec_status,
+        search=rec_search.strip() or None,
+    )
 
     if data:
         # Metric Cards
@@ -1627,14 +1885,20 @@ def page_admin_feedback_analysis():
         "Detailed breakdown of why wellness recommendations were rejected and feedback trends.",
     )
 
-    fc1, fc2 = st.columns(2)
+    fc1, fc2, fc3 = st.columns([1, 1, 1])
     start_d = fc1.date_input("Start Date", value=None, key="fb_start")
     end_d = fc2.date_input("End Date", value=None, key="fb_end")
+    reason_filter = fc3.selectbox("Rejection Reason Filter", ["All"] + REJECTION_REASONS, key="adm_fb_reason")
 
     start_iso = start_d.isoformat() if start_d else None
     end_iso = end_d.isoformat() if end_d else None
 
-    data = call_api(api_admin_feedback_analytics_data, start_date=start_iso, end_date=end_iso)
+    data = call_api(
+        api_admin_feedback_analytics_data,
+        start_date=start_iso,
+        end_date=end_iso,
+        rejection_reason=reason_filter,
+    )
 
     if data:
         # Top KPI Metrics
@@ -1851,12 +2115,18 @@ def page_admin_audit_logs():
         ],
     )
 
+    if "adm_audit_page" not in st.session_state:
+        st.session_state["adm_audit_page"] = 0
+    a_page_size = 25
+    a_offset = st.session_state["adm_audit_page"] * a_page_size
+
     search_arg = search_text.strip() if search_text.strip() else None
     audit_logs = call_api(
         api_admin_audit_logs,
         search=search_arg,
         action=action_filter,
-        limit=100,
+        limit=a_page_size,
+        offset=a_offset,
     )
 
     if audit_logs:
@@ -1870,10 +2140,22 @@ def page_admin_audit_logs():
                 "Report ID": a.get("report_id") or "—",
                 "Metadata Summary": json.dumps(a.get("metadata", {})) if a.get("metadata") else "—",
             })
-        st.markdown(f"**Showing {len(rows)} audit event(s):**")
+        st.markdown(f"**Showing {len(rows)} audit event(s) (Page {st.session_state['adm_audit_page'] + 1}):**")
         st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+
+        ap1, ap2, ap3 = st.columns([1, 2, 1])
+        if ap1.button("⬅️ Previous", key="adm_a_prev", disabled=st.session_state["adm_audit_page"] == 0):
+            st.session_state["adm_audit_page"] -= 1
+            st.rerun()
+        if ap3.button("Next ➡️", key="adm_a_next", disabled=len(audit_logs) < a_page_size):
+            st.session_state["adm_audit_page"] += 1
+            st.rerun()
     else:
         st.info("No audit logs found matching the filter criteria.")
+        if st.session_state["adm_audit_page"] > 0:
+            if st.button("Back to Page 1", key="adm_a_reset"):
+                st.session_state["adm_audit_page"] = 0
+                st.rerun()
 
 
 def page_admin_reports():
@@ -1940,6 +2222,27 @@ def page_admin_reports():
                 else:
                     st.caption("No emotion data.")
 
+            st.write("")
+            with st.container(border=True):
+                st.markdown("#### 5. Feedback & Rejection Reasons Export")
+                st.caption("Aggregated feedback statistics and rejection reason counts (no private comments).")
+                reasons_map = r_feedback.get("rejection_reasons", {})
+                fb_export_rows = [
+                    {"Metric / Rejection Reason": k, "Count": v}
+                    for k, v in reasons_map.items()
+                ]
+                fb_export_rows.extend([
+                    {"Metric / Rejection Reason": "Total Accepted", "Count": r_feedback.get("accepted", 0)},
+                    {"Metric / Rejection Reason": "Total Rejected", "Count": r_feedback.get("rejected", 0)},
+                ])
+                csv_fb = pd.DataFrame(fb_export_rows).to_csv(index=False).encode("utf-8")
+                st.download_button(
+                    "📥 Download Feedback Summary (CSV)",
+                    data=csv_fb,
+                    file_name="moodmentor_feedback_analytics.csv",
+                    mime="text/csv",
+                )
+
         with d_col2:
             with st.container(border=True):
                 st.markdown("#### 3. Audit Trails Export")
@@ -1958,16 +2261,28 @@ def page_admin_reports():
                     st.caption("No audit events to export.")
 
             st.write("")
-            with d_col2:
-                with st.container(border=True):
-                    st.markdown("#### 4. Full System Report (JSON)")
-                    st.caption("Comprehensive JSON payload containing full system metadata, analytics, and performance.")
+            with st.container(border=True):
+                st.markdown("#### 4. Full System Report (JSON & PDF)")
+                st.caption("Aggregated system metadata, analytics, and performance (zero private journal text).")
+                jr1, jr2 = st.columns(2)
+                with jr1:
                     st.download_button(
-                        "📥 Download Full System Report (JSON)",
+                        "📥 Download JSON",
                         data=json.dumps(report_data, indent=2),
                         file_name="moodmentor_system_report.json",
                         mime="application/json",
+                        use_container_width=True,
                     )
+                with jr2:
+                    adm_pdf = call_api_bytes(api_admin_export_report_pdf)
+                    if adm_pdf:
+                        st.download_button(
+                            "📄 Download PDF",
+                            data=adm_pdf,
+                            file_name="moodmentor_platform_report.pdf",
+                            mime="application/pdf",
+                            use_container_width=True,
+                        )
     else:
         st.warning("Could not generate system report.")
 
@@ -2162,14 +2477,41 @@ def page_journal():
     page_header(
         "Your saved entries",
         "My journal",
+        "Search, filter, inspect, and export your personal mood & reflection archive.",
     )
 
-    rows = call_api(api_history)
+    # Search and Filter Bar
+    fc1, fc2, fc3, fc4, fc5 = st.columns([2, 1, 1, 1, 1])
+    search_q = fc1.text_input("🔍 Search entries", "", placeholder="Search keywords...", key="hist_search")
+    emo_q = fc2.selectbox("Emotion", ["All", "Joy", "Sadness", "Love", "Anger", "Fear", "Surprise"], key="hist_emo")
+    sent_q = fc3.selectbox("Sentiment", ["All", "Positive", "Neutral", "Negative"], key="hist_sent")
+    start_q = fc4.date_input("From Date", value=None, key="hist_start")
+    end_q = fc5.date_input("To Date", value=None, key="hist_end")
+
+    if "hist_page" not in st.session_state:
+        st.session_state["hist_page"] = 0
+    page_size = 15
+    offset = st.session_state["hist_page"] * page_size
+
+    rows = call_api(
+        api_history,
+        limit=page_size,
+        offset=offset,
+        search=search_q.strip() or None,
+        emotion=emo_q,
+        sentiment=sent_q,
+        start_date=start_q.isoformat() if start_q else None,
+        end_date=end_q.isoformat() if end_q else None,
+    )
     if rows is None:
         return
 
     if not rows:
-        st.info("No saved entries yet. Analyze some text first.")
+        st.info("No matching entries found. Try clearing filters or analyze new text first.")
+        if st.session_state["hist_page"] > 0:
+            if st.button("Back to Page 1", key="hist_reset"):
+                st.session_state["hist_page"] = 0
+                st.rerun()
         return
 
     table = pd.DataFrame(rows)[
@@ -2191,6 +2533,75 @@ def page_journal():
         hide_index=True,
         use_container_width=True,
     )
+
+    # Pagination
+    p1, p2, p3 = st.columns([1, 2, 1])
+    if p1.button("⬅️ Newer Entries", key="hist_prev", disabled=st.session_state["hist_page"] == 0):
+        st.session_state["hist_page"] -= 1
+        st.rerun()
+    p2.caption(f"Page {st.session_state['hist_page'] + 1} · Showing {len(rows)} entry/entries")
+    if p3.button("Older Entries ➡️", key="hist_next", disabled=len(rows) < page_size):
+        st.session_state["hist_page"] += 1
+        st.rerun()
+
+    # Export Filtered History (CSV & PDF)
+    st.write("")
+    ex1, ex2 = st.columns(2)
+    with ex1:
+        csv_bytes = table.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            "📥 Download Filtered History (CSV)",
+            data=csv_bytes,
+            file_name="moodmentor_journal_history.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+    with ex2:
+        pdf_bytes = call_api_bytes(
+            api_export_history_pdf,
+            search=search_q.strip() or None,
+            emotion=emo_q,
+            sentiment=sent_q,
+            start_date=start_q.isoformat() if start_q else None,
+            end_date=end_q.isoformat() if end_q else None,
+        )
+        if pdf_bytes:
+            st.download_button(
+                "📄 Download History Report (PDF)",
+                data=pdf_bytes,
+                file_name="moodmentor_journal_report.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
+
+    # Inspect individual entries & recommendations
+    recs = call_api(api_user_recommendations, limit=100) or []
+    recs_by_report: dict = {}
+    for rec in recs:
+        rid = rec.get("report_id")
+        if rid is not None:
+            recs_by_report.setdefault(rid, []).append(rec)
+
+    st.divider()
+    st.markdown("#### Entry Details & Recommendations")
+    for idx, row in enumerate(rows[:10]):
+        rid = row.get("report_id") or row.get("id")
+        emo = row.get("emotion") or "Unclear"
+        icon = EMOTION_ICONS.get(emo, "✨")
+        dt_short = str(row.get("created_at", ""))[:19].replace("T", " ")
+        with st.expander(f"{icon} {emo} · {row.get('label', '')} ({row.get('compound', 0.0):+.2f}) — {dt_short}"):
+            st.write(row.get("text", ""))
+            st.caption(
+                f"Scores — Pos: {row.get('positive', 0.0):.2f} | "
+                f"Neu: {row.get('neutral', 0.0):.2f} | Neg: {row.get('negative', 0.0):.2f}"
+            )
+            linked_recs = recs_by_report.get(rid, [])
+            if linked_recs:
+                st.markdown("**Associated Wellness Recommendations:**")
+                for lr in linked_recs:
+                    fb_tag = (lr.get("feedback_status") or "pending").capitalize()
+                    reason_note = f" ({lr.get('rejection_reason')})" if lr.get("rejection_reason") else ""
+                    st.write(f"- {lr.get('recommendation_text')} — *Status: {fb_tag}{reason_note}*")
 
 
 def _index(options, value):

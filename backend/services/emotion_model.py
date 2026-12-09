@@ -11,11 +11,24 @@ from transformers import (
     AutoTokenizer,
 )
 
-MODEL_DIR = (
-    Path(__file__).resolve().parents[1]
-    / "models"
-    / "moodmentor_emotion"
-)
+def get_model_dir() -> Path:
+    """Resolve the DistilBERT emotion model directory cleanly across package installs."""
+    env_dir = os.getenv("MOODMENTOR_MODEL_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+
+    candidates = [
+        Path(__file__).resolve().parents[1] / "models" / "moodmentor_emotion",
+        Path.cwd() / "backend" / "models" / "moodmentor_emotion",
+        Path.cwd() / "models" / "moodmentor_emotion",
+    ]
+    for candidate in candidates:
+        if (candidate / "config.json").exists():
+            return candidate
+    return candidates[0]
+
+
+MODEL_DIR = get_model_dir()
 
 MAX_LENGTH = 128
 
@@ -57,19 +70,34 @@ def get_threshold() -> float:
     return DEFAULT_THRESHOLD
 
 
-@lru_cache(maxsize=1)
-def _load():
-    """Load the multi-label model and tokenizer once."""
+_LAST_LOAD_ERROR: str | None = None
 
-    if not (MODEL_DIR / "config.json").exists():
-        print(f"Emotion model not found at: {MODEL_DIR}")
+
+def get_last_load_error() -> str | None:
+    """Return the last model loading error message, if any."""
+    return _LAST_LOAD_ERROR
+
+
+_DEFAULT_MODEL_DIR = MODEL_DIR
+
+
+@lru_cache(maxsize=2)
+def _load_from_dir(model_dir_str: str):
+    """Load the multi-label model and tokenizer once per model path."""
+    global _LAST_LOAD_ERROR
+    _LAST_LOAD_ERROR = None
+    model_dir = Path(model_dir_str)
+
+    if not (model_dir / "config.json").exists():
+        _LAST_LOAD_ERROR = f"Emotion model not found at: {model_dir}"
+        print(_LAST_LOAD_ERROR)
         return None
 
     try:
-        tokenizer = AutoTokenizer.from_pretrained(str(MODEL_DIR))
+        tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
 
         model = AutoModelForSequenceClassification.from_pretrained(
-            str(MODEL_DIR)
+            str(model_dir)
         )
 
         device = torch.device(
@@ -94,8 +122,23 @@ def _load():
         return tokenizer, model, LABEL_NAMES.copy(), device
 
     except Exception as exc:
-        print(f"Error loading emotion model: {exc}")
+        _LAST_LOAD_ERROR = f"Error loading emotion model: {exc}"
+        print(_LAST_LOAD_ERROR)
         return None
+
+
+def _load():
+    """Resolve active model directory and load model/tokenizer."""
+    if os.getenv("MOODMENTOR_MODEL_DIR"):
+        model_dir = Path(os.getenv("MOODMENTOR_MODEL_DIR")).expanduser().resolve()
+    elif MODEL_DIR != _DEFAULT_MODEL_DIR:
+        model_dir = Path(MODEL_DIR)
+    else:
+        model_dir = get_model_dir()
+    return _load_from_dir(str(model_dir))
+
+
+_load.cache_clear = _load_from_dir.cache_clear
 
 
 def predict(text: str):

@@ -16,3 +16,4 @@ bcrypt
 pyjwt
 torch
 transformers
+fpdf2
